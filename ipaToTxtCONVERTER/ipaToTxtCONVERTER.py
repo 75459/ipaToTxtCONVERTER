@@ -1,11 +1,11 @@
 import ctypes
 import os
 import threading
+import traceback
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog
-from typing import Optional
 
 # Color Palette - Futuristic HUD / Dark Cyberpunk
 BG_MAIN = "#080B10"
@@ -15,6 +15,7 @@ BG_TITLEBAR = "#05070A"
 BORDER_COLOR = "#1E293B"
 ACCENT_CYAN = "#00F0FF"
 ACCENT_CYAN_HOVER = "#5CE1E6"
+ACCENT_SUCCESS = "#10B981"
 ACCENT_WARN = "#F59E0B"
 ACCENT_DANGER = "#FF2A55"
 TEXT_PRIMARY = "#E2E8F0"
@@ -72,10 +73,8 @@ class CyberCheckbox(tk.Canvas):
         checked = self.variable.get()
         border_col = ACCENT_CYAN if (checked or self._hovered) else TEXT_SECONDARY
 
-        # Outer tech frame
         self.create_rectangle(2, 5, 18, 21, outline=border_col, width=1, fill=BG_INPUT)
 
-        # Inner glowing core when enabled
         if checked:
             self.create_rectangle(6, 9, 14, 17, fill=ACCENT_CYAN, outline="")
 
@@ -91,7 +90,7 @@ class CyberCheckbox(tk.Canvas):
 
 
 class CyberDialog(tk.Toplevel):
-    """Custom dark HUD modal dialog replacing native OS messageboxes."""
+    """Custom dark HUD modal dialog safe for borderless Windows apps."""
 
     def __init__(
         self,
@@ -102,10 +101,10 @@ class CyberDialog(tk.Toplevel):
     ):
         super().__init__(parent)
         self.parent = parent
+        self.withdraw()
         self.overrideredirect(True)
         self.configure(bg=BG_MAIN)
-        self.transient(parent)
-        self.grab_set()
+        self.attributes("-topmost", True)
 
         self._drag_x = 0
         self._drag_y = 0
@@ -144,6 +143,27 @@ class CyberDialog(tk.Toplevel):
         lbl_title.bind("<Button-1>", self._start_drag)
         lbl_title.bind("<B1-Motion>", self._do_drag)
 
+        btn_close = tk.Button(
+            title_bar,
+            text="✕",
+            command=self._close,
+            bg=BG_TITLEBAR,
+            fg=TEXT_SECONDARY,
+            activebackground=ACCENT_DANGER,
+            activeforeground="white",
+            font=("Consolas", 10, "bold"),
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            width=4,
+            cursor="hand2",
+        )
+        btn_close.pack(side="right", fill="y")
+        btn_close.bind("<Enter>", lambda e: btn_close.config(bg=ACCENT_DANGER, fg="white"))
+        btn_close.bind(
+            "<Leave>", lambda e: btn_close.config(bg=BG_TITLEBAR, fg=TEXT_SECONDARY)
+        )
+
         tk.Frame(outer, bg=BORDER_COLOR, height=1).pack(fill="x")
 
         # Body
@@ -164,7 +184,7 @@ class CyberDialog(tk.Toplevel):
             body,
             text="ACKNOWLEDGE",
             width=16,
-            command=self.destroy,
+            command=self._close,
             bg=BG_INPUT,
             fg=accent,
             activebackground=accent,
@@ -180,32 +200,57 @@ class CyberDialog(tk.Toplevel):
         btn_ok.bind("<Enter>", lambda e: btn_ok.config(bg=accent, fg=BG_TITLEBAR))
         btn_ok.bind("<Leave>", lambda e: btn_ok.config(bg=BG_INPUT, fg=accent))
 
-        self.bind("<Return>", lambda e: self.destroy())
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<space>", lambda e: self.destroy())
+        for key in ("<Return>", "<Escape>", "<space>"):
+            self.bind(key, lambda e: self._close())
+            btn_ok.bind(key, lambda e: self._close())
 
         self._center_over_parent()
+        self.deiconify()
+        self.lift()
+        self.focus_force()
         btn_ok.focus_set()
 
-    def _start_drag(self, event) -> None:
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _close(self) -> None:
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()
+        try:
+            self.parent.lift()
+            self.parent.focus_force()
+        except tk.TclError:
+            pass
+
+    def _start_drag(self, event: tk.Event) -> None:
         self._drag_x = event.x
         self._drag_y = event.y
 
-    def _do_drag(self, event) -> None:
+    def _do_drag(self, event: tk.Event) -> None:
         x = self.winfo_x() + (event.x - self._drag_x)
         y = self.winfo_y() + (event.y - self._drag_y)
         self.geometry(f"+{x}+{y}")
 
     def _center_over_parent(self) -> None:
         self.update_idletasks()
-        w = max(self.winfo_reqwidth(), 400)
+        w = max(self.winfo_reqwidth(), 410)
         h = self.winfo_reqheight()
-        px = self.parent.winfo_x()
-        py = self.parent.winfo_y()
+
+        px = self.parent.winfo_rootx()
+        py = self.parent.winfo_rooty()
         pw = self.parent.winfo_width()
         ph = self.parent.winfo_height()
-        x = px + (pw // 2) - (w // 2)
-        y = py + (ph // 2) - (h // 2)
+
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+
+        x = max(10, min(px + (pw // 2) - (w // 2), screen_w - w - 10))
+        y = max(10, min(py + (ph // 2) - (h // 2), screen_h - h - 10))
         self.geometry(f"{w}x{h}+{x}+{y}")
 
 
@@ -216,8 +261,8 @@ class IPSConverterApp:
         self.root = root
         self.root.title("SYS.DIAG // IPS TO TXT CONVERTER")
         self.root.configure(bg=BG_MAIN)
+        self.root.report_callback_exception = self._handle_tk_exception
 
-        # Calculate DPI scale factor for consistent layout across displays
         self.dpi_scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
         win_w = int(680 * self.dpi_scale)
         win_h = int(530 * self.dpi_scale)
@@ -225,14 +270,12 @@ class IPSConverterApp:
         self.root.overrideredirect(True)
         self._center_window(win_w, win_h)
 
-        # Windows taskbar integration & minimize/restore lifecycle
         self.root.bind("Map", self._on_window_restore)
         self.root.after(10, self._configure_windows_taskbar)
 
         self._drag_x = 0
         self._drag_y = 0
 
-        # Application state
         self.input_dir = tk.StringVar()
         self.output_dir = tk.StringVar()
         self.search_subfolders = tk.BooleanVar(value=True)
@@ -240,6 +283,11 @@ class IPSConverterApp:
         self.is_running = False
 
         self._build_ui()
+
+    def _handle_tk_exception(self, exc_type, exc_value, exc_tb) -> None:
+        """Catches unhandled UI callback exceptions instead of freezing silently."""
+        err_msg = "".join(traceback.format_exception_only(exc_type, exc_value)).strip()
+        self._log(f"UI EXCEPTION: {err_msg}", level="error")
 
     def _center_window(self, width: int, height: int) -> None:
         screen_w = self.root.winfo_screenwidth()
@@ -331,24 +379,31 @@ class IPSConverterApp:
 
         lbl_ver = tk.Label(
             title_bar,
-            text="[v2.0]",
+            text="[v2.7]",
             bg=BG_TITLEBAR,
             fg=TEXT_SECONDARY,
             font=("Consolas", 8),
         )
         lbl_ver.pack(side="left", padx=4)
+        lbl_ver.bind("<Button-1>", self._start_drag)
+        lbl_ver.bind("<B1-Motion>", self._do_drag)
 
-        btn_close = tk.Label(
+        btn_close = tk.Button(
             title_bar,
             text="✕",
+            command=self.root.destroy,
             bg=BG_TITLEBAR,
             fg=TEXT_SECONDARY,
+            activebackground=ACCENT_DANGER,
+            activeforeground="white",
             font=("Consolas", 11, "bold"),
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
             width=4,
             cursor="hand2",
         )
         btn_close.pack(side="right", fill="y")
-        btn_close.bind("<Button-1>", lambda e: self.root.destroy())
         btn_close.bind(
             "<Enter>", lambda e: btn_close.config(bg=ACCENT_DANGER, fg="white")
         )
@@ -357,17 +412,22 @@ class IPSConverterApp:
             lambda e: btn_close.config(bg=BG_TITLEBAR, fg=TEXT_SECONDARY),
         )
 
-        btn_min = tk.Label(
+        btn_min = tk.Button(
             title_bar,
             text="—",
+            command=self._minimize_window,
             bg=BG_TITLEBAR,
             fg=TEXT_SECONDARY,
+            activebackground=BG_INPUT,
+            activeforeground=ACCENT_CYAN,
             font=("Consolas", 10, "bold"),
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
             width=4,
             cursor="hand2",
         )
         btn_min.pack(side="right", fill="y")
-        btn_min.bind("<Button-1>", lambda e: self._minimize_window())
         btn_min.bind(
             "<Enter>", lambda e: btn_min.config(bg=BG_INPUT, fg=ACCENT_CYAN)
         )
@@ -412,9 +472,12 @@ class IPSConverterApp:
             font=("Consolas", 9),
             relief="flat",
             highlightbackground=BORDER_COLOR,
+            highlightcolor=BORDER_COLOR,
             highlightthickness=1,
         )
-        self.entry_in.grid(row=1, column=0, sticky="ew", padx=(0, 10), pady=(3, 10), ipady=5)
+        self.entry_in.grid(
+            row=1, column=0, sticky="ew", padx=(0, 10), pady=(3, 10), ipady=5
+        )
 
         self._create_cyber_button(
             panel_paths, "BROWSE", self._select_input, width=12
@@ -437,9 +500,12 @@ class IPSConverterApp:
             font=("Consolas", 9),
             relief="flat",
             highlightbackground=BORDER_COLOR,
+            highlightcolor=BORDER_COLOR,
             highlightthickness=1,
         )
-        self.entry_out.grid(row=3, column=0, sticky="ew", padx=(0, 10), pady=(3, 0), ipady=5)
+        self.entry_out.grid(
+            row=3, column=0, sticky="ew", padx=(0, 10), pady=(3, 0), ipady=5
+        )
 
         self._create_cyber_button(
             panel_paths, "BROWSE", self._select_output, width=12
@@ -534,6 +600,11 @@ class IPSConverterApp:
             padx=8,
             pady=6,
         )
+        self.log_area.tag_config("info", foreground=ACCENT_CYAN)
+        self.log_area.tag_config("warn", foreground=ACCENT_WARN)
+        self.log_area.tag_config("error", foreground=ACCENT_DANGER)
+        self.log_area.tag_config("success", foreground=ACCENT_SUCCESS)
+
         scrollbar = tk.Scrollbar(
             panel_log,
             command=self.log_area.yview,
@@ -587,6 +658,9 @@ class IPSConverterApp:
         folder = filedialog.askdirectory(title="Select Source Directory (.ips)")
         if folder:
             self.input_dir.set(folder)
+            self.entry_in.config(
+                highlightbackground=BORDER_COLOR, highlightcolor=BORDER_COLOR
+            )
             self.entry_in.xview_moveto(1.0)
             self._log(f"SOURCE SET: {folder}")
 
@@ -594,6 +668,9 @@ class IPSConverterApp:
         folder = filedialog.askdirectory(title="Select Target Directory (.txt)")
         if folder:
             self.output_dir.set(folder)
+            self.entry_out.config(
+                highlightbackground=BORDER_COLOR, highlightcolor=BORDER_COLOR
+            )
             self.entry_out.xview_moveto(1.0)
             self._log(f"TARGET SET: {folder}")
 
@@ -604,13 +681,13 @@ class IPSConverterApp:
         self.log_area.delete("1.0", tk.END)
         self.log_area.config(state="disabled")
 
-    def _log(self, message: str) -> None:
+    def _log(self, message: str, level: str = "info") -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
         formatted = f"[{timestamp}] > {message}\n"
 
         def _append() -> None:
             self.log_area.config(state="normal")
-            self.log_area.insert(tk.END, formatted)
+            self.log_area.insert(tk.END, formatted, level)
             self.log_area.see(tk.END)
             self.log_area.config(state="disabled")
 
@@ -639,10 +716,24 @@ class IPSConverterApp:
         in_path = self.input_dir.get().strip()
         out_path = self.output_dir.get().strip()
 
-        if not in_path or not out_path:
+        missing = []
+        if not in_path:
+            self.entry_in.config(
+                highlightbackground=ACCENT_DANGER, highlightcolor=ACCENT_DANGER
+            )
+            missing.append("Source Directory (.IPS)")
+        if not out_path:
+            self.entry_out.config(
+                highlightbackground=ACCENT_DANGER, highlightcolor=ACCENT_DANGER
+            )
+            missing.append("Target Directory (.TXT)")
+
+        if missing:
+            missing_str = " & ".join(missing)
+            self._log(f"VALIDATION ERROR: Missing {missing_str}.", level="error")
             self._show_dialog(
                 "MISSING PARAMETERS",
-                "Please specify both source and target directories before initiating.",
+                f"Please specify: {missing_str} before initiating conversion.",
                 kind="warning",
             )
             return
@@ -669,7 +760,10 @@ class IPSConverterApp:
             out_root = Path(out_path)
 
             if not in_root.is_dir():
-                self._log("ERROR: Source directory does not exist or is inaccessible.")
+                self._log(
+                    "ERROR: Source directory does not exist or is inaccessible.",
+                    level="error",
+                )
                 self.root.after(
                     0,
                     lambda: self._show_dialog(
@@ -692,7 +786,7 @@ class IPSConverterApp:
 
             total = len(ips_files)
             if total == 0:
-                self._log("ABORTED: Zero .ips files detected.")
+                self._log("ABORTED: Zero .ips files detected.", level="warn")
                 self.root.after(
                     0,
                     lambda: self._show_dialog(
@@ -725,12 +819,15 @@ class IPSConverterApp:
                             processed += 1
                         except OSError as file_err:
                             skipped += 1
-                            self._log(f"WARN: Skipped {file_path.name} ({file_err})")
+                            self._log(
+                                f"WARN: Skipped {file_path.name} ({file_err})",
+                                level="warn",
+                            )
 
                         if idx % 250 == 0 or idx == total:
                             self._log(f"PROGRESS: {idx}/{total} files scanned...")
 
-                self._log(f"SAVED: {merged_file_path.name}")
+                self._log(f"SAVED: {merged_file_path.name}", level="success")
 
             else:
                 for idx, file_path in enumerate(ips_files, 1):
@@ -744,13 +841,16 @@ class IPSConverterApp:
                         processed += 1
                     except OSError as file_err:
                         skipped += 1
-                        self._log(f"WARN: Skipped {file_path.name} ({file_err})")
+                        self._log(
+                            f"WARN: Skipped {file_path.name} ({file_err})",
+                            level="warn",
+                        )
 
                     if idx % 250 == 0 or idx == total:
                         self._log(f"PROGRESS: {idx}/{total} files scanned...")
 
             summary = f"Processed: {processed} | Skipped: {skipped}"
-            self._log(f"OPERATION COMPLETE. {summary}")
+            self._log(f"OPERATION COMPLETE. {summary}", level="success")
 
             self.root.after(
                 0,
@@ -762,7 +862,7 @@ class IPSConverterApp:
             )
 
         except Exception as e:
-            self._log(f"CRITICAL ERROR: {e}")
+            self._log(f"CRITICAL ERROR: {e}", level="error")
             self.root.after(
                 0,
                 lambda err=e: self._show_dialog(
